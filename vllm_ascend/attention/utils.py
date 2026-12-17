@@ -303,17 +303,26 @@ def using_paged_attention(runtime_shape: int | None, vllm_config: VllmConfig, he
 
 
 def requires_contiguous_pa_kv_cache(layer, vllm_config: VllmConfig, spec: FullAttentionSpec) -> bool:
-    """Require contiguous K/V only for unpadded ordinary Attention layers eligible for PA."""
+    """Require contiguous K/V for ordinary Attention layers with restricted kernels."""
     # Import lazily to avoid a circular dependency with attention_v1.
     from vllm_ascend.attention.attention_v1 import AscendAttentionBackendImpl
 
+    cache_config = getattr(vllm_config, "cache_config", None)
+    uses_ascend_quantization = (
+        getattr(vllm_config.model_config, "quantization", None) == "ascend"
+        and getattr(cache_config, "kv_cache_dtype", "auto") != "mxfp8"
+    )
+    uses_unquantized_fia = (
+        getattr(vllm_config.model_config, "quantization", None) is None
+        and not get_current_hardware_profile().supports(HardwareCapability.PAGED_ATTENTION)
+    )
     impl = getattr(layer, "impl", None)
     return (
         type(impl) is AscendAttentionBackendImpl
         and impl.sliding_window is None
         and getattr(vllm_config.model_config, "runner_type", None) != "pooling"
         and spec.page_size_bytes == spec.real_page_size_bytes
-        and using_paged_attention(None, vllm_config, spec.head_size)
+        and (using_paged_attention(None, vllm_config, spec.head_size) or uses_ascend_quantization or uses_unquantized_fia)
     )
 
 

@@ -22,6 +22,7 @@ to ~/.config/vllm_ascend/ directory.
 """
 
 import contextlib
+import os
 import tempfile
 from pathlib import Path
 
@@ -518,8 +519,8 @@ def get_config_dir() -> Path:
     Returns:
         Path: The path to ~/.config/vllm_ascend/ directory.
     """
-    home_dir = Path.home()
-    config_dir = home_dir / ".config" / "vllm_ascend"
+    config_root = os.environ.get("XDG_CONFIG_HOME")
+    config_dir = (Path(config_root) if config_root else Path.home() / ".config") / "vllm_ascend"
     return config_dir
 
 

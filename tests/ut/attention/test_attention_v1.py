@@ -66,6 +66,54 @@ class TestAttentionGraphHelpers(TestBase):
         self.assertFalse(requires_contiguous_pa_kv_cache(SimpleNamespace(impl=impl), config, padded_spec))
         mock_using_pa.assert_called_once()
 
+    @patch("vllm_ascend.attention.utils.using_paged_attention", return_value=False)
+    @patch(
+        "vllm_ascend.attention.utils.get_current_hardware_profile",
+        return_value=get_hardware_profile(AscendDeviceType.A3),
+    )
+    def test_ascend_quantization_requires_contiguous_non_mxfp8_kv_cache(
+        self, _mock_hardware_profile, _mock_using_pa
+    ):
+        impl = AscendAttentionBackendImpl.__new__(AscendAttentionBackendImpl)
+        impl.sliding_window = None
+        spec = FullAttentionSpec(block_size=8, num_kv_heads=2, head_size=128, dtype=torch.float16)
+        for quantization, kv_cache_dtype, expected in (
+            ("ascend", "auto", True),
+            ("ascend", "mxfp8", False),
+            (None, "auto", False),
+        ):
+            with self.subTest(quantization=quantization, kv_cache_dtype=kv_cache_dtype):
+                config = SimpleNamespace(
+                    model_config=SimpleNamespace(runner_type="generate", quantization=quantization),
+                    cache_config=SimpleNamespace(kv_cache_dtype=kv_cache_dtype),
+                )
+                self.assertEqual(
+                    requires_contiguous_pa_kv_cache(SimpleNamespace(impl=impl), config, spec),
+                    expected,
+                )
+
+    @patch("vllm_ascend.attention.utils.using_paged_attention", return_value=False)
+    def test_unquantized_fia_contiguous_requirement_follows_hardware(self, _mock_using_pa):
+        impl = AscendAttentionBackendImpl.__new__(AscendAttentionBackendImpl)
+        impl.sliding_window = None
+        spec = FullAttentionSpec(block_size=8, num_kv_heads=2, head_size=128, dtype=torch.bfloat16)
+        config = SimpleNamespace(
+            model_config=SimpleNamespace(runner_type="generate", quantization=None),
+            cache_config=SimpleNamespace(kv_cache_dtype="auto"),
+        )
+        for device_type, expected in ((AscendDeviceType.A5, True), (AscendDeviceType.A3, False)):
+            with (
+                self.subTest(device_type=device_type),
+                patch(
+                    "vllm_ascend.attention.utils.get_current_hardware_profile",
+                    return_value=get_hardware_profile(device_type),
+                ),
+            ):
+                self.assertEqual(
+                    requires_contiguous_pa_kv_cache(SimpleNamespace(impl=impl), config, spec),
+                    expected,
+                )
+
     def test_paged_attention_allocation_checks_any_configured_shape(self):
         config = SimpleNamespace(
             speculative_config=None,

@@ -293,6 +293,18 @@ log_selected_ops
 
   chmod +x -- "${installer_candidates[0]}" || true
   log "running installer: ${installer_candidates[0]}"
+  # Keep the generated installer log inside the user workspace.
+  python3 - "${installer_candidates[0]}" <<'USER_LOG_PY'
+from pathlib import Path
+import sys
+installer = Path(sys.argv[1])
+data = installer.read_bytes()
+old = b'info_record_path="$HOME/log/makeself"'
+new = b'info_record_path="$ASCEND_PROCESS_LOG_PATH/makeself"'
+if old not in data and new not in data:
+    raise RuntimeError("Unexpected makeself log header; refusing to modify payload")
+installer.write_bytes(data.replace(old, new, 1))
+USER_LOG_PY
   "${installer_candidates[0]}" --install-path="${custom_ops_install_dir}"
   # CANN leaves generated vendor script dirs owner-read-only; keep repo-local
   # editable-build artifacts removable by the non-root user who built them.
