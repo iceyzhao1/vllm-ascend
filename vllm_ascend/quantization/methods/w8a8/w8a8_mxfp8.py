@@ -15,6 +15,7 @@
 # limitations under the License.
 #
 
+import os
 from typing import Any
 
 import torch
@@ -25,6 +26,7 @@ from vllm.logger import logger
 from vllm.model_executor.layers.linear import RowParallelLinear
 from vllm.utils.math_utils import cdiv
 
+from vllm_ascend import envs as ascend_envs
 from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.ascend_forward_context import _EXTRA_CTX, use_cann_megamoe
 from vllm_ascend.ops.fused_moe.dataclass.fused_experts import MoEWeights, build_fused_experts_input
@@ -49,6 +51,34 @@ from ..base import (
     WeightSwitchGatherSpec,
 )
 from ..registry import register_scheme
+
+_G5T4A = ascend_envs.A5_G5T4A
+if _G5T4A:
+    if os.getenv("A5_RHT_ENABLE") != "1" or os.getenv("A5_RHT_TARGETS") != "fprop,dgrad":
+        raise RuntimeError("G5T4A requires A5_RHT_ENABLE=1 and A5_RHT_TARGETS=fprop,dgrad")
+    from a5_rht import mark as _rht_mark
+    from a5_rht import rollout_input as _original_rht
+
+    @torch.library.custom_op("a5rht::rollout_rotate", mutates_args=())
+    def _graph_rotate(x: torch.Tensor, branch: str) -> torch.Tensor:
+        # Custom ops must not alias the input, even for empty expert shards.
+        if x.numel() == 0:
+            return x.clone(memory_format=torch.contiguous_format)
+        return _original_rht(x, branch)
+
+    @_graph_rotate.register_fake
+    def _fake_rotate(x, branch):
+        return torch.empty_like(x, memory_format=torch.contiguous_format)
+
+
+def _rotate_input(x, branch):
+    if _G5T4A:
+        return _graph_rotate(x, branch)
+    if os.getenv("A5_RHT_ENABLE") == "1":
+        from a5_rht import rollout_input
+
+        return rollout_input(x, branch)
+    return x
 
 
 @register_scheme("W8A8_MXFP8", "linear")
@@ -97,9 +127,7 @@ class AscendW8A8MXFP8DynamicLinearMethod(AscendLinearScheme):
         prefix_padding, suffix_padding = vars(layer).get("mxfp8_tp_padding", (0, 0))
         if prefix_padding or suffix_padding:
             x = F.pad(x, (prefix_padding, suffix_padding), mode="constant", value=0)
-        if __import__('os').environ.get('A5_RHT_ENABLE') == '1':
-            from a5_rht import rollout_input
-            x = rollout_input(x, 'rollout_linear')
+        x = _rotate_input(x, "rollout_linear")
         return torch_npu.npu_dynamic_mx_quant(
             x,
             dst_type=torch.float8_e4m3fn,
@@ -195,9 +223,7 @@ class AscendW8A8MXFP8DynamicLinearMethod(AscendLinearScheme):
             quantized_x, pertoken_scale = x
             output_dtype = torch.bfloat16
         else:
-            if __import__('os').environ.get('A5_RHT_ENABLE') == '1':
-                from a5_rht import rollout_input
-                x = rollout_input(x, 'rollout_single_group')
+            x = _rotate_input(x, "rollout_single_group")
             quantized_x, pertoken_scale = torch_npu.npu_dynamic_mx_quant(
                 x,
                 dst_type=torch.float8_e4m3fn,
@@ -424,9 +450,7 @@ class AscendW8A8MXFP8DynamicFusedMoEMethod(AscendMoEScheme):
         if topk_weights is None or topk_ids is None:
             raise RuntimeError("topk_weights and topk_ids must be set before fused MoE execution.")
 
-        if __import__('os').environ.get('A5_RHT_ENABLE') == '1':
-            from a5_rht import rollout_input
-            x = rollout_input(x, 'rollout_moe_input')
+        x = _rotate_input(x, "rollout_moe_input")
         moe_comm_method = _EXTRA_CTX.moe_comm_method
         return moe_comm_method.fused_experts(
             fused_experts_input=build_fused_experts_input(
@@ -709,9 +733,13 @@ class AscendW8A8MXFP8DynamicFusedMoEMethod(AscendMoEScheme):
         return [getattr(layer, name)]
 
     def apply_gmm1_act_quant(self, mlp_compute_input: MoEMlpComputeInput):
-        if __import__('os').environ.get('A5_RHT_ENABLE') == '1':
-            from a5_rht import mark
-            mark('rollout_unfused_swiglu')
+        if _G5T4A or os.getenv("A5_RHT_ENABLE") == "1":
+            if not _G5T4A:
+                from a5_rht import mark
+
+                mark("rollout_unfused_swiglu")
+            elif not torch.compiler.is_compiling():
+                _rht_mark("rollout_unfused_swiglu")
             intermediate = self.apply_gmm1(mlp_compute_input)
             activation = torch_npu.npu_swiglu(intermediate, dim=-1)
             return self.apply_act_quant(mlp_compute_input, activation)
@@ -761,9 +789,7 @@ class AscendW8A8MXFP8DynamicFusedMoEMethod(AscendMoEScheme):
         return hidden_states
 
     def apply_act_quant(self, mlp_compute_input: MoEMlpComputeInput, hidden_states: torch.Tensor):
-        if __import__('os').environ.get('A5_RHT_ENABLE') == '1':
-            from a5_rht import rollout_input
-            hidden_states = rollout_input(hidden_states, 'rollout_moe_down')
+        hidden_states = _rotate_input(hidden_states, "rollout_moe_down")
         hidden_states, dynamic_scale = torch_npu.npu_dynamic_mx_quant(
             hidden_states, dst_type=self.act_quant_type, scale_alg=get_dynamic_mx_quant_scale_alg()
         )

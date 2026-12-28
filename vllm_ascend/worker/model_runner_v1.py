@@ -120,6 +120,7 @@ from vllm.v1.worker.utils import (
 )
 
 # yapf: enable
+from vllm_ascend import envs as ascend_envs
 from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.attention.attention_c8_mxfp import (
     AscendC8MXFPAttentionBackendImpl,
@@ -2962,6 +2963,16 @@ class NPUModelRunner(GPUModelRunner):
             vocab_size=self.input_batch.vocab_size,
             num_nans=num_nans_device,
         )
+        if ascend_envs.A5_G5T4A:
+            # Keep source buffers alive until the async device-to-host copies finish.
+            from vllm_ascend.worker.g5t4a import record_output_stream
+
+            record_output_stream(
+                self.async_output_copy_stream,
+                sampler_output.sampled_token_ids,
+                sampler_output.logprobs_tensors,
+                num_nans_device,
+            )
         self.input_batch.set_async_sampled_token_ids(
             async_output.sampled_token_ids_cpu,
             async_output.async_copy_ready_event,

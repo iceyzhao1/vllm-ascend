@@ -24,6 +24,7 @@ import vllm
 from torch.distributed import Backend
 from vllm.distributed.parallel_state import GroupCoordinator, _get_unique_name, _register_group
 
+from vllm_ascend import envs as ascend_envs
 from vllm_ascend.distributed.device_communicators.npu_communicator import NPUCommunicator
 from vllm_ascend.patch.worker._hccl_pg_registry import HcclPgKey, HcclPgRegistry, make_hccl_pg_key
 from vllm_ascend.utils import create_hccl_pg_options
@@ -158,6 +159,8 @@ class GroupCoordinatorPatch(GroupCoordinator):
         self_device_group = None
         for ranks in self.group_ranks:
             hccl_pg_options = create_hccl_pg_options(self.group_name)
+            if ascend_envs.A5_G5T4A and self.group_name == "tp" and self.backend == "hccl":
+                hccl_pg_options.hccl_config = dict(hccl_pg_options.hccl_config, hccl_op_expansion_mode=4)
             device_group, hccl_key = _acquire_hccl_group(
                 ranks=ranks,
                 backend=self.backend,

@@ -36,6 +36,8 @@ def _strict_binary_env(name: str, default: str = "0") -> bool:
 
 
 env_variables: dict[str, Callable[[], Any]] = {
+    # Opt in only for the A5 MXFP8 RHT G5T4A training/rollout pair.
+    "A5_G5T4A": lambda: _strict_binary_env("A5_G5T4A"),
     # max compile thread number for package building. Usually, it is set to
     # the number of CPU cores. If not set, the default value is None, which
     # means all number of CPU cores will be used.
